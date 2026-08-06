@@ -6,11 +6,11 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
-from app.config import SIGNING_KEY, MODO_MOCK
+from app.config import SIGNING_KEY
 
 
 def _obtener_fernet():
-    if MODO_MOCK and not SIGNING_KEY:
+    if not SIGNING_KEY:
         kdf = PBKDF2HMAC(
             algorithm=hashes.SHA256(),
             length=32,

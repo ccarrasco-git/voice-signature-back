@@ -1,4 +1,5 @@
 import json
+import pathlib
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -18,6 +19,7 @@ from app.services.voice_embedding import (
     generar_palabras_clave,
     generar_frase,
     generar_embedding,
+    verificar_frase,
 )
 from app.services.crypto_utils import encriptar_payload
 from app.services.pdf_signer import (
@@ -161,7 +163,7 @@ _FRASES_FIRMA = {}
 
 
 @router.get("/{numero_tramite}/frase-firma", response_model=FraseFirmaResponse)
-async def obtener_frase_firma(numero_tramite: str):
+async def obtener_frase_firma(numero_tramite: str, nombre: str = ""):
     tramite = next(
         (t for t in _TRAMITES_MOCK if t.numeroTramite == numero_tramite), None
     )
@@ -169,13 +171,8 @@ async def obtener_frase_firma(numero_tramite: str):
         raise HTTPException(status_code=404, detail="Trámite no encontrado")
 
     palabras = generar_palabras_clave(3)
-
-    if MODO_MOCK:
-        nombre = "Juan Pérez"
-    else:
-        nombre = "Usuario"
-
-    frase = generar_frase(nombre, palabras)
+    nombre_final = nombre or "Usuario"
+    frase = generar_frase(nombre_final, palabras)
     _FRASES_FIRMA[numero_tramite] = frase
 
     return FraseFirmaResponse(frase=frase, tramite_id=numero_tramite)
@@ -194,6 +191,29 @@ async def firmar_tramite(
         raise HTTPException(status_code=404, detail="Trámite no encontrado")
 
     audio_bytes = await audio.read()
+
+    ok, detalle, transcripcion, similitud = verificar_frase(audio_bytes, phrase_text)
+
+    log_dir = pathlib.Path("tmp/logs")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"{numero_tramite}.txt"
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(
+            f"[{datetime.now(timezone.utc).isoformat()}] Trámite: {numero_tramite}\n"
+        )
+        log.write(f"Frase esperada: {phrase_text}\n")
+        log.write(f"Transcripción: {transcripcion or '(vacía)'}\n")
+        log.write(
+            f"Similitud: {similitud:.1%}\n"
+            if similitud is not None
+            else "Similitud: N/A\n"
+        )
+        log.write(f"Resultado: {'OK' if ok else 'RECHAZADO'} - {detalle}\n")
+        log.write("-" * 50 + "\n")
+
+    if not ok:
+        raise HTTPException(status_code=400, detail=detalle)
+
     embedding = generar_embedding(audio_bytes)
 
     orchestrator_url = f"http://localhost:{BACKEND_PORT}"
@@ -207,6 +227,11 @@ async def firmar_tramite(
     }
 
     pdf_firmado = await incrustar_firma_en_pdf(pdf_bytes, payload_signature)
+
+    directorio = pathlib.Path("tmp/firmados")
+    directorio.mkdir(parents=True, exist_ok=True)
+    ruta_pdf = directorio / f"{numero_tramite}.pdf"
+    ruta_pdf.write_bytes(pdf_firmado)
 
     resultado_envio = await enviar_pdf_firmado(pdf_firmado, numero_tramite)
 

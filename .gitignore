@@ -29,3 +29,6 @@ build/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Temp files
+tmp/*

@@ -1,5 +1,9 @@
+import os
+import re
 import json
 import random
+import tempfile
+import unicodedata
 
 import numpy as np
 
@@ -92,3 +96,89 @@ def _mock_embedding():
     embedding = rng.randn(192).astype(np.float32)
     embedding = embedding / np.linalg.norm(embedding)
     return embedding.tolist()
+
+
+_whisper_model = None
+
+
+def _get_whisper_model():
+    global _whisper_model
+    if _whisper_model is None:
+        from faster_whisper import WhisperModel
+
+        _whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
+    return _whisper_model
+
+
+def transcribir_audio(audio_bytes):
+    if MODO_MOCK:
+        return ""
+
+    with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
+        tmp.write(audio_bytes)
+        tmp_path = tmp.name
+
+    try:
+        model = _get_whisper_model()
+        segments, _ = model.transcribe(tmp_path, language="es")
+        return " ".join(s.text.strip() for s in segments)
+    finally:
+        os.unlink(tmp_path)
+
+
+def _normalizar(texto):
+    t = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9 ]", "", t.lower())
+
+
+def verificar_frase(audio_bytes, frase_esperada):
+    transcripcion = transcribir_audio(audio_bytes)
+
+    if MODO_MOCK:
+        return True, "Verificación omitida (modo mock)", transcripcion, None
+
+    if not transcripcion:
+        return (
+            False,
+            "No se pudo transcribir el audio. Hable más claro o verifique el micrófono.",
+            transcripcion,
+            0.0,
+        )
+
+    t_norm = _normalizar(transcripcion)
+    f_norm = _normalizar(frase_esperada)
+
+    partes = frase_esperada.split("Palabra clave:")
+    if len(partes) >= 2:
+        keywords = [p.strip() for p in partes[-1].split(",")]
+        if not keywords or keywords == [""]:
+            keywords = f_norm.split()[-3:]
+    else:
+        keywords = f_norm.split()[-3:]
+
+    keywords_norm = [_normalizar(k) for k in keywords if k.strip()]
+    faltantes = [k for k, kn in zip(keywords, keywords_norm) if kn and kn not in t_norm]
+
+    if faltantes:
+        return (
+            False,
+            f"No se detectaron las palabras clave: {', '.join(faltantes)}",
+            transcripcion,
+            0.0,
+        )
+
+    intro_esperada = partes[0] if len(partes) >= 2 else frase_esperada
+    tokens_esperados = set(_normalizar(intro_esperada).split())
+    tokens_transcritos = set(t_norm.split())
+    cobertura = len(tokens_esperados & tokens_transcritos) / len(tokens_esperados)
+
+    if cobertura < 0.70:
+        palabras_faltantes = sorted(tokens_esperados - tokens_transcritos)
+        return (
+            False,
+            f"No dijo la frase completa. Palabras no detectadas: {', '.join(palabras_faltantes)}",
+            transcripcion,
+            cobertura,
+        )
+
+    return True, f"Frase verificada correctamente", transcripcion, cobertura
